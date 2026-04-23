@@ -1,0 +1,74 @@
+# ─── Docker Compose: Pub-Sub Log Aggregator ───────────────────────────────────
+#
+# Arsitektur:
+#   publisher  ──HTTP──►  aggregator  ──SQL──►  SQLite (volume)
+#
+# Service descriptions:
+#   aggregator : FastAPI service yang menerima, dedup, dan menyimpan event
+#   publisher  : Skrip simulasi yang mengirim 5000+ event dengan 20% duplikat
+#
+# Jaringan: Internal Docker bridge network — tidak ada yang expose ke internet
+# Volume: Named volume untuk file SQLite agar data tetap saat container dihapus
+
+version: "3.9"
+
+services:
+
+  # ─── Aggregator Service ─────────────────────────────────────────────────────
+  aggregator:
+    build:
+      context: .          # Build dari root project
+      dockerfile: Dockerfile
+    container_name: log-aggregator
+    ports:
+      - "8080:8080"       # Expose ke host untuk testing/demo dari luar Docker
+    environment:
+      - LOG_LEVEL=INFO
+      # DB_PATH di dalam container — path ini di-mount ke named volume di bawah
+      - DB_PATH=/app/data/events.db
+    volumes:
+      # Named volume untuk persistensi SQLite
+      # PENTING: Tanpa ini, data hilang saat container dihapus!
+      # Volume ini memastikan file events.db survive container restart
+      - aggregator_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+    networks:
+      - pubsub-net
+
+  # ─── Publisher / Simulator Service ──────────────────────────────────────────
+  publisher:
+    build:
+      context: .
+      dockerfile: publisher/Dockerfile
+    container_name: log-publisher
+    environment:
+      - AGGREGATOR_URL=http://aggregator:8080
+    depends_on:
+      aggregator:
+        condition: service_healthy   # Tunggu sampai aggregator benar-benar ready
+    networks:
+      - pubsub-net
+    restart: "no"          # Publisher hanya berjalan sekali lalu selesai
+
+# ─── Named Volume ─────────────────────────────────────────────────────────────
+# Volume ini menyimpan file SQLite agar data tidak hilang saat:
+# - Container dihapus dan dibuat ulang (docker-compose down && up)
+# - Container crash dan di-restart
+# → Ini adalah implementasi Crash Tolerance / Persistensi
+volumes:
+  aggregator_data:
+    driver: local
+
+# ─── Internal Network ─────────────────────────────────────────────────────────
+# Semua komunikasi terjadi dalam jaringan internal Docker
+# Publisher dan aggregator berkomunikasi via service name (DNS internal)
+networks:
+  pubsub-net:
+    driver: bridge
