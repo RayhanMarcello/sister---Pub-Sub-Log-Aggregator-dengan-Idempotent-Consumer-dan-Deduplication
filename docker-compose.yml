@@ -3,12 +3,8 @@
 # Arsitektur:
 #   publisher  ──HTTP──►  aggregator  ──SQL──►  SQLite (volume)
 #
-# Service descriptions:
-#   aggregator : FastAPI service yang menerima, dedup, dan menyimpan event
-#   publisher  : Skrip simulasi yang mengirim 5000+ event dengan 20% duplikat
-#
-# Jaringan: Internal Docker bridge network — tidak ada yang expose ke internet
-# Volume: Named volume untuk file SQLite agar data tetap saat container dihapus
+# Jaringan: Internal Docker bridge network (pubsub-net)
+# Volume : Named volume untuk file SQLite — data tetap meski container dihapus
 
 version: "3.9"
 
@@ -17,27 +13,26 @@ services:
   # ─── Aggregator Service ─────────────────────────────────────────────────────
   aggregator:
     build:
-      context: .          # Build dari root project
+      context: .
       dockerfile: Dockerfile
     container_name: log-aggregator
     ports:
-      - "8080:8080"       # Expose ke host untuk testing/demo dari luar Docker
+      - "8081:8080"   # host:container — host pakai 8081, uvicorn di dalam container tetap 8080
     environment:
       - LOG_LEVEL=INFO
-      # DB_PATH di dalam container — path ini di-mount ke named volume di bawah
       - DB_PATH=/app/data/events.db
     volumes:
       # Named volume untuk persistensi SQLite
       # PENTING: Tanpa ini, data hilang saat container dihapus!
-      # Volume ini memastikan file events.db survive container restart
       - aggregator_data:/app/data
     healthcheck:
-      test: ["CMD", "python", "-c",
-             "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      # Gunakan CMD-SHELL agar bisa pakai shell syntax yang robust
+      # Port 8080 sesuai port uvicorn di dalam container
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8080/health')\" || exit 1"]
       interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s   # Beri waktu ekstra untuk startup
     restart: unless-stopped
     networks:
       - pubsub-net
@@ -49,26 +44,25 @@ services:
       dockerfile: publisher/Dockerfile
     container_name: log-publisher
     environment:
+      # Gunakan service name "aggregator" sebagai hostname (Docker internal DNS)
+      # Port 8080 = port uvicorn di dalam container aggregator
       - AGGREGATOR_URL=http://aggregator:8080
     depends_on:
       aggregator:
-        condition: service_healthy   # Tunggu sampai aggregator benar-benar ready
+        # service_started: publisher langsung jalan setelah container aggregator UP
+        # Publisher sudah punya retry loop 60 detik bawaan (wait for /health)
+        # Ini lebih reliable daripada service_healthy yang tergantung health check timing
+        condition: service_started
     networks:
       - pubsub-net
-    restart: "no"          # Publisher hanya berjalan sekali lalu selesai
+    restart: "no"
 
 # ─── Named Volume ─────────────────────────────────────────────────────────────
-# Volume ini menyimpan file SQLite agar data tidak hilang saat:
-# - Container dihapus dan dibuat ulang (docker-compose down && up)
-# - Container crash dan di-restart
-# → Ini adalah implementasi Crash Tolerance / Persistensi
 volumes:
   aggregator_data:
     driver: local
 
 # ─── Internal Network ─────────────────────────────────────────────────────────
-# Semua komunikasi terjadi dalam jaringan internal Docker
-# Publisher dan aggregator berkomunikasi via service name (DNS internal)
 networks:
   pubsub-net:
     driver: bridge

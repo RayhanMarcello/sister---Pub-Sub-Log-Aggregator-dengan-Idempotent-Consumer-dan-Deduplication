@@ -22,6 +22,7 @@ import asyncio
 import aiohttp
 import uuid
 import json
+import os
 import time
 import random
 import argparse
@@ -280,7 +281,6 @@ if __name__ == "__main__":
         help="Jumlah concurrent request (default: 10)"
     )
 
-    import os
     args = parser.parse_args()
 
     asyncio.run(run_simulation(
